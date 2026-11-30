@@ -1,32 +1,52 @@
 <?php
 
+use App\Models\Course;
 use App\Models\CourseSection;
 use App\Models\Enrollment;
 use App\Models\Semester;
 use App\Models\User;
 
 test('a student sees the open sections with the seats left', function () {
-    $section = CourseSection::factory()->create(['capacity' => 3]);
+    $semester = Semester::factory()->active()->create();
+    $section = CourseSection::factory()->create([
+        'course_id' => Course::factory()->create(['code' => 'IF201'])->id,
+        'semester_id' => $semester->id,
+        'capacity' => 3,
+    ]);
     Enrollment::factory()->count(2)->create(['course_section_id' => $section->id]);
     Enrollment::factory()->dropped()->create(['course_section_id' => $section->id]);
 
     $this->actingAs(User::factory()->create())
-        ->getJson(route('sections.index'))
+        ->get(route('sections.index'))
         ->assertOk()
-        ->assertJsonCount(1, 'data')
-        ->assertJsonPath('data.0.id', $section->id)
-        ->assertJsonPath('data.0.seats_left', 1);
+        ->assertSee('IF201')
+        ->assertSee('2 / 3')
+        ->assertSee('1 seats left');
+});
+
+test('a full section shows no seats left', function () {
+    $semester = Semester::factory()->active()->create();
+    $section = CourseSection::factory()->create(['semester_id' => $semester->id, 'capacity' => 1]);
+    Enrollment::factory()->create(['course_section_id' => $section->id]);
+
+    $this->actingAs(User::factory()->create())
+        ->get(route('sections.index'))
+        ->assertOk()
+        ->assertSee('0 seats left');
 });
 
 test('sections of an inactive semester are not listed', function () {
-    CourseSection::factory()->create(['semester_id' => Semester::factory()]);
+    CourseSection::factory()->create([
+        'course_id' => Course::factory()->create(['code' => 'OLD101'])->id,
+        'semester_id' => Semester::factory(),
+    ]);
 
     $this->actingAs(User::factory()->create())
-        ->getJson(route('sections.index'))
+        ->get(route('sections.index'))
         ->assertOk()
-        ->assertJsonCount(0, 'data');
+        ->assertDontSee('OLD101');
 });
 
 test('a guest cannot list sections', function () {
-    $this->getJson(route('sections.index'))->assertUnauthorized();
+    $this->get(route('sections.index'))->assertRedirect(route('login'));
 });
