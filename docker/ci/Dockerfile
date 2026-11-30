@@ -16,7 +16,7 @@ COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 # Jenkins host and the kernel killed Jenkins (out of memory).
 RUN echo 'memory_limit=1G' > "$PHP_INI_DIR/conf.d/ci.ini"
 
-# Node 24 (same major version as local development and ci.yml)
+# Node 24 (same major version as local development)
 COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
