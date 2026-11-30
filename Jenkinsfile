@@ -1,5 +1,5 @@
 // CI pipeline (week 1) for Jenkins: Build -> Lint + Test
-// The same gates as .github/workflows/ci.yml, so both can run side by side during the migration.
+// Jenkins is the only CI for this repository (the GitHub Actions workflow was removed).
 //
 // Each stage reports its own GitHub check ("Jenkins: Build", "Jenkins: Lint", "Jenkins: Test").
 // That shows which gate failed, and the ruleset can require each one.
