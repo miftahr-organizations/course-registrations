@@ -170,6 +170,13 @@ pipeline {
                                 image.push()
                             }
                         }
+                        // The pushed images are in the registry now. Keep only this version on the
+                        // build daemon (as layer cache for the next build), remove older sha-* tags.
+                        sh '''
+                            docker image ls --format '{{.Repository}}:{{.Tag}}' \
+                              | grep -E '/course-registrations-(app|web):sha-' | grep -vF ":$IMAGE_TAG" \
+                              | xargs -r docker image rm >/dev/null || true
+                        '''
                         currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.IMAGE_TAG}"
                     }
                 }
@@ -221,7 +228,15 @@ pipeline {
     }
 
     post {
-        // Free the disk: the caches live in Docker volumes, not in the workspace
-        always { cleanWs() }
+        always {
+            // Free the disk of the build daemon (Docker-in-Docker, shared by every build):
+            // dangling layers (each build replaces the CI image) and build cache unused for 3 days.
+            // The Composer/npm caches live in named volumes, so they are not touched.
+            sh '''
+                docker image prune -f >/dev/null || true
+                docker builder prune -f --filter until=72h >/dev/null || true
+            '''
+            cleanWs()
+        }
     }
 }

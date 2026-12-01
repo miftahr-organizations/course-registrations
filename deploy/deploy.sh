@@ -43,6 +43,17 @@ switch_to() {
     return 1
 }
 
+# Free the server's disk: keep only the images of current_tag and previous_tag.
+# Older versions stay in the registry; a rollback to one of them pulls it again.
+prune_images() {
+    local keep img; keep=" $(current) $(previous) "
+    docker image ls --format '{{.Repository}}:{{.Tag}}' \
+      | grep -E '/course-registrations-(app|web):sha-' \
+      | while read -r img; do
+            case "$keep" in *" ${img##*:} "*) ;; *) docker image rm "$img" >/dev/null 2>&1 && log "removed old image $img" ;; esac
+        done || true
+}
+
 record() {  # record <action> <new tag>
     local old; old=$(current)
     # After a rollback, "previous" keeps pointing to a known-good version, never to the bad one
@@ -76,6 +87,7 @@ deploy)
     if switch_to "$TAG"; then
         record deploy "$TAG"
         log "OK: $TAG is live"
+        prune_images
     else
         old=$(current)
         log "FAILED: $TAG did not pass the health check"
@@ -96,6 +108,7 @@ rollback)
     if switch_to "$TAG"; then
         record rollback "$TAG"
         log "OK: $TAG is live"
+        prune_images
     else
         log "FAILED: $TAG is not healthy either, check the logs / restore a backup by hand"
         exit 1

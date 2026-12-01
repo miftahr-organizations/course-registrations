@@ -42,6 +42,8 @@ COPY docker/prod/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh \
  && chown -R www-data:www-data storage bootstrap/cache
 # Recorded in the image, so `docker inspect` shows which commit is running
+# Links the package on ghcr.io to the repository (description, README, and the repo's access rules)
+LABEL org.opencontainers.image.source=https://github.com/miftahr-organizations/course-registrations
 ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.revision=$GIT_COMMIT
 ENV APP_VERSION=$GIT_COMMIT
@@ -52,5 +54,7 @@ CMD ["php-fpm"]
 FROM nginx:1.29-alpine AS web
 COPY docker/nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY --from=app /var/www/html/public /var/www/html/public
+# Links the package on ghcr.io to the repository (description, README, and the repo's access rules)
+LABEL org.opencontainers.image.source=https://github.com/miftahr-organizations/course-registrations
 ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.revision=$GIT_COMMIT

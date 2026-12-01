@@ -16,9 +16,13 @@ Rollback: Jenkins master job ▸ Build with Parameters ▸ ROLLBACK_TO = previou
 |---|---|---|
 | `../docker/prod/Dockerfile` | Jenkins (Package) | Builds `app` (PHP-FPM + code + assets) and `web` (nginx + public/) |
 | `compose.prod.yaml` | Prod server | nginx → app → MySQL. The version is `APP_TAG`, set by `deploy.sh` |
-| `deploy.sh` | Prod server | `deploy <tag>`, `rollback [<tag>\|previous]`, `status` |
+| `deploy.sh` | Prod server | `deploy <tag>`, `rollback [<tag>\|previous]`, `seed` (once), `status` |
 
 The server keeps its state next to the script: `current_tag`, `previous_tag`, `releases.log` (who deployed what and when) and `backups/`.
+
+Disk: the server keeps only the images of `current_tag` and `previous_tag` (older ones are pulled again
+from the registry if you roll back to them), and the last 10 backups. Jenkins removes old images and
+build cache from its build daemon after every build.
 
 ## One-time setup: production server
 1. Install Docker (with the compose plugin) and create a `deploy` user in the `docker` group.
@@ -37,11 +41,11 @@ The server keeps its state next to the script: `current_tag`, `previous_tag`, `r
   ```yaml
   - usernamePassword:            # push images (GitHub user + classic PAT with write:packages)
       id: "registry-creds"
-      username: "${GHCR_USER}"
-      password: "${GHCR_TOKEN}"
+      username: "${GHCR_USER:-}"
+      password: "${GHCR_TOKEN:-}"
   - basicSSHUserPrivateKey:      # ssh deploy@prod
       id: "prod-ssh"
-      username: "deploy"
+      username: "${PROD_USER:-deploy}"
       privateKeySource:
         directEntry:
           privateKey: "${readFile:/run/secrets/prod-ssh-key}"
