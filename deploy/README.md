@@ -1,0 +1,62 @@
+# Deploy & rollback (CD)
+
+```
+merge to master ─▶ Jenkins: Build ─▶ Lint ─▶ Test ─▶ Package ─────────────▶ Deploy
+                                                  │ docker build app+web    │ ssh prod: deploy.sh deploy sha-xxxxxxx
+                                                  │ tag sha-<commit>        │   1. backup DB (backups/)
+                                                  ▼ push to registry        │   2. migrate --force (new image)
+                                        ghcr.io/miftahr-organizations/      │   3. switch app+web, check /up
+                                        course-registrations-{app,web}      │   4. unhealthy → back to old image
+                                                                            ▼
+Rollback: Jenkins master job ▸ Build with Parameters ▸ ROLLBACK_TO = previous | sha-xxxxxxx
+          → deploy.sh rollback <tag>: switch images only, NO migrations (schema stays: expand → contract)
+```
+
+| File | Where it runs | Purpose |
+|---|---|---|
+| `../docker/prod/Dockerfile` | Jenkins (Package) | Builds `app` (PHP-FPM + code + assets) and `web` (nginx + public/) |
+| `compose.prod.yaml` | Prod server | nginx → app → MySQL. The version is `APP_TAG`, set by `deploy.sh` |
+| `deploy.sh` | Prod server | `deploy <tag>`, `rollback [<tag>\|previous]`, `status` |
+
+The server keeps its state next to the script: `current_tag`, `previous_tag`, `releases.log` (who deployed what and when) and `backups/`.
+
+## One-time setup: production server
+1. Install Docker (with the compose plugin) and create a `deploy` user in the `docker` group.
+2. Create `/opt/course-registrations`, owned by `deploy`.
+3. Create `/opt/course-registrations/.env` (chmod 600), based on `.env.example`, with:
+   - `REGISTRY=ghcr.io/miftahr-organizations`;
+   - `APP_ENV=production`, `APP_DEBUG=false`, a new `APP_KEY`;
+   - real DB passwords;
+   - `LOG_CHANNEL=stderr`, so the logs go to `docker logs` (and later Loki).
+4. As `deploy`, run `docker login ghcr.io` with a token that has `read:packages`.
+5. Add Jenkins' public key to `~deploy/.ssh/authorized_keys`.
+
+## One-time setup: Jenkins (`ci-cd-pipeline/`)
+- Plugin: `ssh-agent` (already added to `jenkins/plugins.txt`, then rebuild the image).
+- Credentials. Add them to JCasC, because JCasC replaces the whole store on every restart:
+  ```yaml
+  - usernamePassword:            # push images (GitHub user + classic PAT with write:packages)
+      id: "registry-creds"
+      username: "${GHCR_USER}"
+      password: "${GHCR_TOKEN}"
+  - basicSSHUserPrivateKey:      # ssh deploy@prod
+      id: "prod-ssh"
+      username: "deploy"
+      privateKeySource:
+        directEntry:
+          privateKey: "${readFile:/run/secrets/prod-ssh-key}"
+  ```
+- Global environment variables (JCasC `jenkins.globalNodeProperties` → `envVars`): `PROD_HOST`, `PROD_USER=deploy`, `PROD_DIR=/opt/course-registrations`.
+
+## Break-glass (Jenkins is down)
+```
+ssh deploy@prod
+/opt/course-registrations/deploy.sh status
+DEPLOY_USER=<your-name> /opt/course-registrations/deploy.sh rollback previous
+```
+This runs the same script with the same steps, and it is still recorded in `releases.log`.
+
+## Rules that make rollback safe
+- Images are **immutable** and tagged by commit (`sha-xxxxxxx`), never `latest`. Keep old tags in the registry.
+- Migrations must be **backward compatible** (expand → contract). A rollback never runs `down()`.
+- Restoring a file from `backups/` is disaster recovery: it loses every write made since that backup.
