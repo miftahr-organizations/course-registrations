@@ -5,6 +5,8 @@
 #
 #   ./deploy.sh deploy   <tag>              # e.g. sha-1a2b3c4: backup DB -> migrate -> switch -> health check
 #   ./deploy.sh rollback [<tag>|previous]   # switch to an older image only: NO migrations, NO down()
+#   ./deploy.sh seed                        # ONCE, on an empty database: demo accounts and data
+#   ./deploy.sh status
 #
 # Files next to this script: compose.prod.yaml, .env (production secrets),
 # and the state it keeps: current_tag, previous_tag, releases.log, backups/
@@ -14,7 +16,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-ACTION=${1:?usage: deploy.sh deploy <tag> | rollback [<tag>|previous]}
+ACTION=${1:?usage: deploy.sh deploy <tag> | rollback [<tag>|previous] | seed | status}
 TAG=${2:-previous}
 COMPOSE="docker compose -f compose.prod.yaml"
 HEALTH_TRIES=${HEALTH_TRIES:-30}       # x 2 s
@@ -99,10 +101,20 @@ rollback)
         exit 1
     fi
     ;;
+seed)
+    # Demo data (database/seeders/DatabaseSeeder.php, no Faker needed) with the running version.
+    # Safe to retry by mistake: the second run stops at the first duplicate e-mail (unique index).
+    cur=$(current)
+    [ -n "$cur" ] || { log "nothing deployed yet, run deploy first"; exit 1; }
+    log "seeding demo data with $cur"
+    APP_TAG=$cur $COMPOSE run --rm --no-deps app php artisan db:seed --force
+    echo "$(date -u +%FT%TZ) seed $cur by ${DEPLOY_USER:-$USER}" >> releases.log
+    log "OK: demo accounts created (password: \"password\")"
+    ;;
 status)
     echo "current:  $(current)"; echo "previous: $(previous)"; tail -n 10 releases.log 2>/dev/null || true
     ;;
 *)
-    echo "usage: deploy.sh deploy <tag> | rollback [<tag>|previous] | status" >&2; exit 2
+    echo "usage: deploy.sh deploy <tag> | rollback [<tag>|previous] | seed | status" >&2; exit 2
     ;;
 esac

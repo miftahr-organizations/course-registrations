@@ -48,6 +48,15 @@ The server keeps its state next to the script: `current_tag`, `previous_tag`, `r
   ```
 - Global environment variables (JCasC `jenkins.globalNodeProperties` → `envVars`): `PROD_HOST`, `PROD_USER=deploy`, `PROD_DIR=/opt/course-registrations`.
 
+## First deploy: demo data (once)
+After the first successful Deploy, the database has the tables but no users. Fill it once:
+```
+sudo -iu deploy /opt/course-registrations/deploy.sh seed
+```
+This runs `DatabaseSeeder` (no Faker, so it works with the `--no-dev` image) and creates the demo
+accounts (`admin@example.com`, `budi@example.com`, `raka@example.com`, ... password `password`).
+**Change these passwords, or don't seed, before the app is reachable from the internet.**
+
 ## Break-glass (Jenkins is down)
 ```
 ssh deploy@prod

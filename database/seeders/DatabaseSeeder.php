@@ -3,6 +3,7 @@
 namespace Database\Seeders;
 
 use App\Enums\EnrollmentStatus;
+use App\Enums\UserRole;
 use App\Models\Course;
 use App\Models\CourseSection;
 use App\Models\Enrollment;
@@ -22,6 +23,10 @@ use Illuminate\Database\Seeder;
  * - Andi, Putri and Fajar are new students (no GPA -> 20 SKS limit).
  * - This semester (2026-1, open): IF204 A is full, IF202 A clashes with IF101 A,
  *   and IF301 needs IF203, which nobody has passed yet. Nothing in 2026-1 is graded yet.
+ *
+ * No model factories here: factories need Faker, a dev-only package that is not in the
+ * production image (composer install --no-dev). So the same seeder fills a local database
+ * and the production demo database (deploy/deploy.sh seed). Run it once on an empty database.
  */
 class DatabaseSeeder extends Seeder
 {
@@ -31,33 +36,34 @@ class DatabaseSeeder extends Seeder
 
     public function run(): void
     {
-        User::factory()->admin()->create(['name' => 'Admin', 'email' => 'admin@example.com']);
-        $budi = User::factory()->lecturer()->create(['name' => 'Dr. Budi', 'email' => 'budi@example.com']);
-        $sari = User::factory()->lecturer()->create(['name' => 'Dr. Sari', 'email' => 'sari@example.com']);
+        $this->user('Admin', 'admin@example.com', UserRole::Admin);
+        $budi = $this->user('Dr. Budi', 'budi@example.com', UserRole::Lecturer, nidn: '0012345601');
+        $sari = $this->user('Dr. Sari', 'sari@example.com', UserRole::Lecturer, nidn: '0012345602');
 
-        $raka = User::factory()->create(['name' => 'Raka', 'email' => 'raka@example.com', 'nim' => '2025000001']);
-        $dewi = User::factory()->create(['name' => 'Dewi', 'email' => 'dewi@example.com', 'nim' => '2025000002']);
-        $andi = User::factory()->create(['name' => 'Andi', 'email' => 'andi@example.com', 'nim' => '2026000001']);
-        $putri = User::factory()->create(['name' => 'Putri', 'email' => 'putri@example.com', 'nim' => '2026000002']);
-        $fajar = User::factory()->create(['name' => 'Fajar', 'email' => 'fajar@example.com', 'nim' => '2026000003']);
+        $raka = $this->user('Raka', 'raka@example.com', UserRole::Student, nim: '2025000001');
+        $dewi = $this->user('Dewi', 'dewi@example.com', UserRole::Student, nim: '2025000002');
+        $andi = $this->user('Andi', 'andi@example.com', UserRole::Student, nim: '2026000001');
+        $putri = $this->user('Putri', 'putri@example.com', UserRole::Student, nim: '2026000002');
+        $fajar = $this->user('Fajar', 'fajar@example.com', UserRole::Student, nim: '2026000003');
 
         // Course catalog
-        $if101 = Course::factory()->create(['code' => 'IF101', 'name' => 'Algoritma dan Pemrograman', 'credits' => 4]);
-        $if102 = Course::factory()->create(['code' => 'IF102', 'name' => 'Matematika Diskrit', 'credits' => 3]);
-        $if103 = Course::factory()->create(['code' => 'IF103', 'name' => 'Pengantar Teknologi Informasi', 'credits' => 2]);
-        $if201 = Course::factory()->requires($if101)->create(['code' => 'IF201', 'name' => 'Basis Data', 'credits' => 3]);
-        $if202 = Course::factory()->create(['code' => 'IF202', 'name' => 'Jaringan Komputer', 'credits' => 3]);
-        $if203 = Course::factory()->requires($if101)->create(['code' => 'IF203', 'name' => 'Struktur Data', 'credits' => 3]);
-        $if204 = Course::factory()->create(['code' => 'IF204', 'name' => 'Pemrograman Web', 'credits' => 3]);
-        $if205 = Course::factory()->create(['code' => 'IF205', 'name' => 'Sistem Operasi', 'credits' => 3]);
-        $if301 = Course::factory()->requires($if203)->create(['code' => 'IF301', 'name' => 'Rekayasa Perangkat Lunak', 'credits' => 3]);
+        $if101 = Course::create(['code' => 'IF101', 'name' => 'Algoritma dan Pemrograman', 'credits' => 4]);
+        $if102 = Course::create(['code' => 'IF102', 'name' => 'Matematika Diskrit', 'credits' => 3]);
+        $if103 = Course::create(['code' => 'IF103', 'name' => 'Pengantar Teknologi Informasi', 'credits' => 2]);
+        $if201 = Course::create(['code' => 'IF201', 'name' => 'Basis Data', 'credits' => 3, 'prerequisite_course_id' => $if101->id]);
+        $if202 = Course::create(['code' => 'IF202', 'name' => 'Jaringan Komputer', 'credits' => 3]);
+        $if203 = Course::create(['code' => 'IF203', 'name' => 'Struktur Data', 'credits' => 3, 'prerequisite_course_id' => $if101->id]);
+        $if204 = Course::create(['code' => 'IF204', 'name' => 'Pemrograman Web', 'credits' => 3]);
+        $if205 = Course::create(['code' => 'IF205', 'name' => 'Sistem Operasi', 'credits' => 3]);
+        $if301 = Course::create(['code' => 'IF301', 'name' => 'Rekayasa Perangkat Lunak', 'credits' => 3, 'prerequisite_course_id' => $if203->id]);
 
         // Last semester: closed and fully graded.
-        $past = Semester::factory()->create([
+        $past = Semester::create([
             'code' => '2025-2',
             'name' => 'Genap 2025/2026',
             'start_date' => '2026-02-01',
             'end_date' => '2026-06-30',
+            'is_active' => false,
         ]);
 
         $pastIf101 = $this->section($if101, $past, 'A', $budi, 30, [[1, '08:00', '10:30', 'lecture', 'R-101']]);
@@ -72,11 +78,12 @@ class DatabaseSeeder extends Seeder
         $this->enroll($dewi, $pastIf103, 72, $budi); // B
 
         // This semester: open for registration.
-        $current = Semester::factory()->active()->create([
+        $current = Semester::create([
             'code' => '2026-1',
             'name' => 'Ganjil 2026/2027',
             'start_date' => '2026-09-01',
             'end_date' => '2027-01-31',
+            'is_active' => true,
         ]);
 
         $if101A = $this->section($if101, $current, 'A', $budi, 30, [[1, '08:00', '10:30', 'lecture', 'R-101'], [3, '13:00', '15:00', 'lab', 'LAB-1']]);
@@ -101,11 +108,27 @@ class DatabaseSeeder extends Seeder
     }
 
     /**
+     * A demo user. Every password is "password" (hashed by the User model's "hashed" cast).
+     */
+    private function user(string $name, string $email, UserRole $role, ?string $nim = null, ?string $nidn = null): User
+    {
+        return User::create([
+            'name' => $name,
+            'email' => $email,
+            'email_verified_at' => now(),
+            'password' => 'password',
+            'role' => $role,
+            'nim' => $nim,
+            'nidn' => $nidn,
+        ]);
+    }
+
+    /**
      * @param  list<array{int, string, string, string, string}>  $schedules  [day (1 = Monday), start, end, meeting type, room]
      */
     private function section(Course $course, Semester $semester, string $code, User $lecturer, int $capacity, array $schedules): CourseSection
     {
-        $section = CourseSection::factory()->create([
+        $section = CourseSection::create([
             'course_id' => $course->id,
             'semester_id' => $semester->id,
             'lecturer_id' => $lecturer->id,
@@ -131,7 +154,7 @@ class DatabaseSeeder extends Seeder
      */
     private function enroll(User $student, CourseSection $section, ?float $score = null, ?User $grader = null): void
     {
-        $enrollment = Enrollment::factory()->create([
+        $enrollment = Enrollment::create([
             'student_id' => $student->id,
             'course_section_id' => $section->id,
             'status' => EnrollmentStatus::Enrolled,
@@ -143,7 +166,7 @@ class DatabaseSeeder extends Seeder
 
         $result = $this->gradeScale->convert($score);
 
-        Grade::factory()->create([
+        Grade::create([
             'enrollment_id' => $enrollment->id,
             'score' => $score,
             'letter' => $result->letter,
