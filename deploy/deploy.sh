@@ -54,12 +54,32 @@ prune_images() {
         done || true
 }
 
+# Mark the release on the Grafana dashboards (a vertical line "deploy: sha-a -> sha-b"), so
+# "errors started right after this deploy" is visible at a glance -> roll back.
+# Optional: only if GRAFANA_URL and GRAFANA_ANNOTATION_TOKEN are in .env. It NEVER fails a deploy.
+env_value() { grep -E "^$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- || true; }
+annotate() {  # annotate <action> <tag> <text>
+    local url token project text
+    url=$(env_value GRAFANA_URL); token=$(env_value GRAFANA_ANNOTATION_TOKEN)
+    [ -n "$url" ] && [ -n "$token" ] && command -v curl >/dev/null || return 0
+    project=$(sed -n 's/^name: *\([A-Za-z0-9_-]*\).*/\1/p' compose.prod.yaml | head -n 1)
+    text=$(printf '%s' "$3" | tr -cd 'A-Za-z0-9 ._:>()/-')   # keep the JSON below valid
+    if curl -fsS --max-time 5 -o /dev/null -X POST "$url/api/annotations" \
+         -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+         -d "{\"tags\":[\"deploy\",\"$project\",\"action:$1\",\"$2\"],\"text\":\"$text\"}"; then
+        log "marked '$1 $2' on the Grafana dashboards"
+    else
+        log "warning: could not add the Grafana annotation (the deploy itself is fine)"
+    fi
+}
+
 record() {  # record <action> <new tag>
     local old; old=$(current)
     # After a rollback, "previous" keeps pointing to a known-good version, never to the bad one
     if [ "$1" = deploy ] && [ -n "$old" ] && [ "$old" != "$2" ]; then echo "$old" > previous_tag; fi
     echo "$2" > current_tag
     echo "$(date -u +%FT%TZ) $1 ${old:-none} -> $2 by ${DEPLOY_USER:-$USER}" >> releases.log
+    annotate "$1" "$2" "$1: ${old:-none} -> $2 by ${DEPLOY_USER:-$USER}"
 }
 
 case "$ACTION" in
@@ -92,6 +112,7 @@ deploy)
         old=$(current)
         log "FAILED: $TAG did not pass the health check"
         echo "$(date -u +%FT%TZ) deploy-failed $TAG by ${DEPLOY_USER:-$USER}" >> releases.log
+        annotate deploy-failed "$TAG" "deploy-failed: $TAG did not pass the health check"
         APP_TAG=$TAG $COMPOSE logs --tail 50 app web || true
         if [ -n "$old" ]; then
             log "auto-rollback to $old (image only, the schema stays)"

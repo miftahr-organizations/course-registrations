@@ -8,7 +8,9 @@ merge to master ─▶ Jenkins: Build ─▶ Lint ─▶ Test ─▶ Package ─
                                         ghcr.io/miftahr-organizations/      │   3. switch app+web, check /up
                                         course-registrations-{app,web}      │   4. unhealthy → back to old image
                                                                             ▼
-Rollback: Jenkins master job ▸ Build with Parameters ▸ ROLLBACK_TO = previous | sha-xxxxxxx
+Rollback: Grafana dashboard ▸ "Roll back to previous version" or a version in "Release history"
+          → Jenkins master job opens with ROLLBACK_TO pre-filled (Build With Parameters plugin) ▸ Build
+          (or directly: Jenkins master job ▸ Build with Parameters ▸ ROLLBACK_TO = previous | sha-xxxxxxx)
           → deploy.sh rollback <tag>: switch images only, NO migrations (schema stays: expand → contract)
 ```
 
@@ -31,7 +33,10 @@ build cache from its build daemon after every build.
    - `REGISTRY=ghcr.io/miftahr-organizations`;
    - `APP_ENV=production`, `APP_DEBUG=false`, a new `APP_KEY`;
    - real DB passwords;
-   - `LOG_CHANNEL=stderr`, so the logs go to `docker logs` (and later Loki).
+   - `LOG_CHANNEL=stderr`, so the logs go to `docker logs` (and from there to Loki);
+   - optional: `GRAFANA_URL` and `GRAFANA_ANNOTATION_TOKEN` (printed by `ci-cd-pipeline/monitoring/grafana/create-deploy-token.sh`).
+     With them, every deploy, rollback and failed deploy draws a line on the Grafana dashboards.
+     Without them, `deploy.sh` skips this step, and a Grafana problem never fails a deploy.
 4. As `deploy`, run `docker login ghcr.io` with a token that has `read:packages`.
 5. Add Jenkins' public key to `~deploy/.ssh/authorized_keys`.
 
