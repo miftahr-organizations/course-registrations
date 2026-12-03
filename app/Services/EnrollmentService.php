@@ -7,7 +7,9 @@ use App\Models\CourseSection;
 use App\Models\Enrollment;
 use App\Models\SectionSchedule;
 use App\Models\User;
+use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -16,45 +18,90 @@ use Illuminate\Support\Facades\DB;
  */
 final class EnrollmentService
 {
-    public function __construct(private AcademicRecord $academicRecord) {}
+    /**
+     * Seconds an enrollment waits for a locked row before giving up (MySQL's default is 50).
+     */
+    private const int LOCK_WAIT_SECONDS = 3;
+
+    public function __construct(
+        private AcademicRecord $academicRecord,
+        private ConcurrencyErrorDetector $concurrencyErrorDetector,
+    ) {}
+
+    /**
+     * @throws EnrollmentRejected
+     * @throws RegistrationBusy
+     */
+    public function enroll(User $student, CourseSection $section): Enrollment
+    {
+        $this->limitLockWait();
+
+        try {
+            return DB::transaction(fn (): Enrollment => $this->enrollInTransaction($student, $section));
+        } catch (QueryException $exception) {
+            if ($this->concurrencyErrorDetector->causedByConcurrencyError($exception)) {
+                throw new RegistrationBusy('Registration is busy right now. Please try again in a few seconds.', previous: $exception);
+            }
+
+            throw $exception;
+        }
+    }
 
     /**
      * @throws EnrollmentRejected
      */
-    public function enroll(User $student, CourseSection $section): Enrollment
-    {
-        return DB::transaction(function () use ($student, $section): Enrollment {
-            // Lock the section row so two students cannot take the last seat at the same time.
-            $section = CourseSection::query()->with(['course', 'semester', 'schedules'])->lockForUpdate()->findOrFail($section->id);
-
-            $this->ensureSemesterIsOpen($section);
-            $this->ensureNotAlreadyEnrolled($student, $section);
-            $this->ensureNoOtherSectionOfSameCourse($student, $section);
-            $this->ensureSeatIsAvailable($section);
-            $this->ensurePrerequisiteIsPassed($student, $section);
-            $this->ensureNoScheduleClash($student, $section);
-            $this->ensureCreditLimitIsRespected($student, $section);
-
-            // A dropped row is reused, because (student, section) is UNIQUE in the database.
-            $enrollment = Enrollment::query()->firstOrNew([
-                'student_id' => $student->id,
-                'course_section_id' => $section->id,
-            ]);
-            $enrollment->status = EnrollmentStatus::Enrolled;
-            $enrollment->save();
-
-            return $enrollment;
-        });
-    }
-
     public function drop(Enrollment $enrollment): void
     {
+        if (! $enrollment->section->semester->isCurrent()) {
+            throw new EnrollmentRejected('Only enrollments of the semester open for registration can be dropped.');
+        }
+
         $enrollment->update(['status' => EnrollmentStatus::Dropped]);
+    }
+
+    private function enrollInTransaction(User $student, CourseSection $section): Enrollment
+    {
+        // Lock the student first: the clash, same-course and credit checks read the student's other
+        // enrollments, so one student's enrollments must run one at a time (TC02-18..20).
+        // Every enrollment locks student -> section in this order, so two of them cannot deadlock.
+        User::query()->lockForUpdate()->findOrFail($student->id);
+
+        // Lock the section row so two students cannot take the last seat at the same time.
+        $section = CourseSection::query()->with(['course', 'semester', 'schedules'])->lockForUpdate()->findOrFail($section->id);
+
+        $this->ensureSemesterIsOpen($section);
+        $this->ensureNotAlreadyEnrolled($student, $section);
+        $this->ensureNoOtherSectionOfSameCourse($student, $section);
+        $this->ensureSeatIsAvailable($section);
+        $this->ensurePrerequisiteIsPassed($student, $section);
+        $this->ensureNoScheduleClash($student, $section);
+        $this->ensureCreditLimitIsRespected($student, $section);
+
+        // A dropped row is reused, because (student, section) is UNIQUE in the database.
+        $enrollment = Enrollment::query()->firstOrNew([
+            'student_id' => $student->id,
+            'course_section_id' => $section->id,
+        ]);
+        $enrollment->status = EnrollmentStatus::Enrolled;
+        $enrollment->save();
+
+        return $enrollment;
+    }
+
+    /**
+     * On registration day many students wait for the same section lock. Failing after a few
+     * seconds frees the PHP worker; waiting 50 s would stall the whole app (TC03-08).
+     */
+    private function limitLockWait(): void
+    {
+        if (DB::connection()->getDriverName() === 'mysql') {
+            DB::statement('SET SESSION innodb_lock_wait_timeout = '.self::LOCK_WAIT_SECONDS);
+        }
     }
 
     private function ensureSemesterIsOpen(CourseSection $section): void
     {
-        if (! $section->semester->is_active) {
+        if (! $section->semester->isCurrent()) {
             throw new EnrollmentRejected('Registration for this semester is closed.');
         }
     }

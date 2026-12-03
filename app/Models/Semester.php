@@ -38,9 +38,20 @@ class Semester extends Model
 
     /**
      * The semester students are registering for now, if one is open.
+     *
+     * If two semesters are marked active by mistake, the latest one wins, so the whole
+     * app (section list, enroll, drop) always agrees on one semester (TC02-22).
      */
     public static function current(): ?self
     {
-        return self::query()->where('is_active', true)->first();
+        return self::query()->where('is_active', true)->latest('start_date')->latest('id')->first();
+    }
+
+    /**
+     * Whether this is the one semester open for registration.
+     */
+    public function isCurrent(): bool
+    {
+        return self::current()?->is($this) ?? false;
     }
 }

@@ -1,0 +1,12 @@
+# Override for the security stack tests (tests/Stack): production-like settings, so the
+# results match what a real server would do (no debug pages, database sessions and cache).
+# Used as: docker compose -f compose.yaml -f tests/Stack/compose.stack.yaml ...
+services:
+  app:
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SESSION_DRIVER: database
+      CACHE_STORE: database
+      LOG_CHANNEL: single
+      LOG_LEVEL: warning
