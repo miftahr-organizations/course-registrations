@@ -47,6 +47,7 @@
                         </td>
                         <td class="px-3 py-2 {{ $section->enrolled_count >= $section->capacity ? 'text-red-600' : '' }}">
                             {{ $section->enrolled_count }} / {{ $section->capacity }}
+                            <div class="text-xs text-gray-500">{{ max(0, $section->capacity - $section->enrolled_count) }} seats left</div>
                         </td>
                         @if ($creditLimit !== null)
                             <td class="px-3 py-2 text-right">
