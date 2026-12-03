@@ -83,7 +83,7 @@ pipeline {
                description: 'Leave EMPTY for a normal build. To roll back production (master only): ' +
                             '"previous" or an image tag such as sha-1a2b3c4 (see the build names on master).')
         booleanParam(name: 'RUN_SECURITY_STACK', defaultValue: false,
-                     description: 'Run the security stack tests (tests/Stack, ~5-10 min) after Test. ' +
+                     description: 'Run the security stack tests (tests/Stack, ~20 min on the PoC host) after Test. ' +
                                   'A security run never packages or deploys, also on master.')
     }
 
