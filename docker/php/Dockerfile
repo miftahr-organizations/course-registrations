@@ -13,6 +13,10 @@ RUN install-php-extensions pdo_mysql bcmath intl zip
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
+# More PHP-FPM workers than the image default of 5, so a few slow requests (e.g. waiting for a
+# section lock on registration day) cannot make every other user wait (TC03-06, TC03-08).
+COPY docker/php/zz-pool.conf /usr/local/etc/php-fpm.d/zz-pool.conf
+
 COPY docker/php/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

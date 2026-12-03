@@ -39,6 +39,10 @@ FROM base AS app
 COPY --from=vendor /var/www/html ./
 COPY --from=assets /var/www/html/public/build ./public/build
 COPY docker/prod/entrypoint.sh /usr/local/bin/entrypoint.sh
+# Same PHP-FPM pool as the dev image (docker/php/Dockerfile): 20 workers instead of 5, so a few
+# slow requests cannot make every other user wait (TC03-06, TC03-08). Without this line the
+# fix is tested by tests/Stack but never shipped to production.
+COPY docker/php/zz-pool.conf /usr/local/etc/php-fpm.d/zz-pool.conf
 RUN chmod +x /usr/local/bin/entrypoint.sh \
  && chown -R www-data:www-data storage bootstrap/cache
 # Recorded in the image, so `docker inspect` shows which commit is running

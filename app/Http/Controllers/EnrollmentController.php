@@ -8,6 +8,7 @@ use App\Models\Semester;
 use App\Services\AcademicRecord;
 use App\Services\EnrollmentRejected;
 use App\Services\EnrollmentService;
+use App\Services\RegistrationBusy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -63,6 +64,10 @@ class EnrollmentController extends Controller
             return $request->expectsJson()
                 ? response()->json(['message' => $rejection->getMessage()], 422)
                 : back()->with('error', $rejection->getMessage());
+        } catch (RegistrationBusy $busy) {
+            return $request->expectsJson()
+                ? response()->json(['message' => $busy->getMessage()], 503, ['Retry-After' => RegistrationBusy::RETRY_AFTER_SECONDS])
+                : back()->with('error', $busy->getMessage());
         }
 
         return $request->expectsJson()
@@ -81,7 +86,13 @@ class EnrollmentController extends Controller
     {
         Gate::authorize('delete', $enrollment);
 
-        $this->enrollmentService->drop($enrollment);
+        try {
+            $this->enrollmentService->drop($enrollment);
+        } catch (EnrollmentRejected $rejection) {
+            return $request->expectsJson()
+                ? response()->json(['message' => $rejection->getMessage()], 422)
+                : back()->with('error', $rejection->getMessage());
+        }
 
         return $request->expectsJson()
             ? response()->json(['data' => $enrollment])

@@ -5,11 +5,13 @@ namespace App\Http\Controllers;
 use App\Enums\EnrollmentStatus;
 use App\Models\Enrollment;
 use App\Models\Grade;
+use App\Models\GradeChange;
 use App\Services\AcademicRecord;
 use App\Services\GradeScale;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 
@@ -34,26 +36,53 @@ class GradeController extends Controller
             'score' => ['required', 'numeric', 'between:0,100'],
         ]);
 
-        if ($enrollment->status === EnrollmentStatus::Dropped) {
+        // The database keeps 2 decimals, so round first: the letter must match the stored score (TC02-34).
+        $score = round((float) $validated['score'], 2);
+        $result = $this->gradeScale->convert($score);
+
+        $grade = DB::transaction(function () use ($enrollment, $score, $result, $request): ?Grade {
+            // Lock the enrollment and read its status again: a drop that lands between the
+            // check and the save must not end up with a grade saved after it (TC02-38).
+            $lockedEnrollment = Enrollment::query()->lockForUpdate()->findOrFail($enrollment->id);
+
+            if ($lockedEnrollment->status === EnrollmentStatus::Dropped) {
+                return null;
+            }
+
+            $previousGrade = Grade::query()->where('enrollment_id', $enrollment->id)->first();
+
+            $grade = Grade::query()->updateOrCreate(
+                ['enrollment_id' => $enrollment->id],
+                [
+                    'score' => $score,
+                    'letter' => $result->letter,
+                    'grade_point' => $result->gradePoint,
+                    'graded_by' => $request->user()->id,
+                    'graded_at' => now(),
+                ],
+            );
+
+            // Who changed what, from what: a correction no longer erases the old value (TC02-42).
+            GradeChange::query()->create([
+                'enrollment_id' => $enrollment->id,
+                'changed_by' => $request->user()->id,
+                'old_score' => $previousGrade?->score,
+                'old_letter' => $previousGrade?->letter,
+                'new_score' => $score,
+                'new_letter' => $result->letter,
+                'changed_at' => now(),
+            ]);
+
+            return $grade;
+        });
+
+        if ($grade === null) {
             $message = 'A dropped enrollment cannot be graded.';
 
             return $request->expectsJson()
                 ? response()->json(['message' => $message], 422)
                 : back()->with('error', $message);
         }
-
-        $result = $this->gradeScale->convert((float) $validated['score']);
-
-        $grade = Grade::query()->updateOrCreate(
-            ['enrollment_id' => $enrollment->id],
-            [
-                'score' => $validated['score'],
-                'letter' => $result->letter,
-                'grade_point' => $result->gradePoint,
-                'graded_by' => $request->user()->id,
-                'graded_at' => now(),
-            ],
-        );
 
         return $request->expectsJson()
             ? response()->json(['data' => $grade])

@@ -1,6 +1,10 @@
 <?php
 
+use Database\Seeders\SecurityTestSeeder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 /*
@@ -47,4 +51,52 @@ expect()->extend('toBeOne', function () {
 function something()
 {
     // ..
+}
+
+/**
+ * The named test data of the security test cases (Student A, S1, E1, G1, ...).
+ * See database/seeders/SecurityTestSeeder.php and system-specification/test-case/.
+ *
+ * @return array<string, Model>
+ */
+function securityFixture(): array
+{
+    return SecurityTestSeeder::build();
+}
+
+/**
+ * Laravel skips the CSRF check while tests run, so a missing token can never give 419.
+ * This puts the real check back for the rest of the test (used by the "Forge" cases).
+ */
+function enableCsrfProtection(): void
+{
+    app()->bind(PreventRequestForgery::class, fn ($app) => new class($app, $app['encrypter']) extends PreventRequestForgery
+    {
+        protected function runningUnitTests(): bool
+        {
+            return false;
+        }
+    });
+}
+
+/**
+ * How a forged request reaches the app: from a client that sends no CSRF token, and from a
+ * browser on another site (the browser itself adds "Sec-Fetch-Site: cross-site").
+ */
+dataset('forged requests', [
+    'no CSRF token' => [[]],
+    'no CSRF token, cross-site browser request' => [['Sec-Fetch-Site' => 'cross-site']],
+]);
+
+/**
+ * Number of database queries the given request makes (TC03 "Heavy": no N+1 queries).
+ */
+function countQueries(Closure $request): int
+{
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $request();
+    DB::disableQueryLog();
+
+    return count(DB::getQueryLog());
 }

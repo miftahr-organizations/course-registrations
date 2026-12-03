@@ -3,6 +3,9 @@
 //   master only     : ... -> Package -> Deploy          (CD: merge to master = production)
 //   rollback        : "Build with Parameters" on master, ROLLBACK_TO = previous | sha-xxxxxxx
 //                     -> skips everything else and only switches production to that image
+//   security run    : nightly on master (02:00 WIB), or "Build with Parameters" with
+//                     RUN_SECURITY_STACK on any branch: Build -> Lint -> Test -> Security Stack
+//                     (tests/Stack: races, floods, MySQL stop). Never packages or deploys.
 //
 // Production runs deploy/deploy.sh on the server (over SSH). The same script is the
 // break-glass path when Jenkins is down, so a manual rollback does exactly the same steps.
@@ -10,6 +13,9 @@
 // Each stage reports its own GitHub check ("Jenkins: Build", "Jenkins: Lint", "Jenkins: Test").
 // That shows which gate failed, and the ruleset can require each one.
 // Every step runs inside the CI image (docker/ci/Dockerfile), never directly on the Jenkins server.
+// One exception: Security Stack runs tests/Stack/run-all.sh on Jenkins itself, because the script
+// drives `docker compose` (start the stack, stop MySQL) and the CI image has no Docker CLI.
+// "Jenkins: Security Stack" must NOT be a required check: it never runs on a normal PR build.
 
 def ciImage  // built once in Build, reused by Lint and Test
 
@@ -21,6 +27,13 @@ def REGISTRY = 'ghcr.io/miftahr-organizations'
 // A rollback = a manual build of master with ROLLBACK_TO set. Only then are CI stages skipped.
 def isRollback() {
     return env.BRANCH_NAME == 'master' && params.ROLLBACK_TO?.trim()
+}
+
+// A security run = the nightly timer build, or a manual build with RUN_SECURITY_STACK ticked.
+// It runs the slow, destructive stack tests and never packages or deploys.
+def isSecurityRun() {
+    def byTimer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
+    return !isRollback() && (byTimer || params.RUN_SECURITY_STACK)
 }
 
 // Run a command on the production server (SSH key from the "prod-ssh" credential)
@@ -54,7 +67,8 @@ pipeline {
     agent any
 
     options {
-        timeout(time: 30, unit: 'MINUTES')
+        // 60, not 30: a security run adds the stack tests (Security Stack has its own 30-minute limit)
+        timeout(time: 60, unit: 'MINUTES')
         timestamps()
         // On a PR branch, a new commit cancels the old, now useless, build.
         // On master, builds WAIT instead: aborting a deploy halfway (e.g. during a migration)
@@ -68,6 +82,15 @@ pipeline {
         string(name: 'ROLLBACK_TO', defaultValue: '', trim: true,
                description: 'Leave EMPTY for a normal build. To roll back production (master only): ' +
                             '"previous" or an image tag such as sha-1a2b3c4 (see the build names on master).')
+        booleanParam(name: 'RUN_SECURITY_STACK', defaultValue: false,
+                     description: 'Run the security stack tests (tests/Stack, ~5-10 min) after Test. ' +
+                                  'A security run never packages or deploys, also on master.')
+    }
+
+    // Nightly security run on master only, at 02:00 Jakarta time (H = Jenkins picks the minute).
+    // Takes effect after master has been built once with this Jenkinsfile.
+    triggers {
+        cron(env.BRANCH_NAME == 'master' ? 'TZ=Asia/Jakarta\nH 2 * * *' : '')
     }
 
     stages {
@@ -142,22 +165,87 @@ pipeline {
                                 withEnv(['DB_CONNECTION=mysql', 'DB_HOST=mysql', 'DB_PORT=3306',
                                          'DB_USERNAME=ci', 'DB_PASSWORD=ci']) {
                                     sh 'cp .env.example .env && php artisan key:generate'
-                                    sh 'php artisan test'
+                                    // JUnit XML: Jenkins shows every test case (incl. TC01-TC03) and its history
+                                    sh 'php artisan test --log-junit reports/pest-junit.xml'
                                 }
                             }
                         }
                     }
                 }
             }
+            post {
+                always {
+                    junit testResults: 'reports/pest-junit.xml', allowEmptyResults: true
+                }
+            }
         }
+
+        // 4. SECURITY STACK (tier 2 of the OWASP test suite): the TC02/TC03 cases Pest cannot run,
+        //    because they need real parallel requests, real cookies, nginx, or stopping MySQL.
+        //    Slow, timing-based and destructive, so it runs nightly or on demand: not on every PR,
+        //    and not as a gate before Deploy (the PoC host has 1 CPU and also runs production).
+        //    Reuses the workspace of Build/Test: vendor/, public/build and .env (with APP_KEY).
+        stage('Security Stack') {
+            when { expression { isSecurityRun() } }
+            options { timeout(time: 30, unit: 'MINUTES') }
+            steps {
+                script {
+                    // Two executors can run two stacks at once: give each its own ports and project.
+                    def slot = (env.EXECUTOR_NUMBER ?: '0') as int
+                    withEnv(["COMPOSE_PROJECT_NAME=secstack-${slot}",
+                             "APP_PORT=${8100 + slot}",
+                             "FORWARD_DB_PORT=${3400 + slot}",
+                             // The stack's ports are published on the dind daemon (service "docker"),
+                             // not on the Jenkins container, so localhost would not reach nginx
+                             "BASE_URL=http://docker:${8100 + slot}",
+                             // run-all.sh would stop the stack WITHOUT -v; post{} collects the logs,
+                             // then removes it with its database volume
+                             'KEEP_STACK=1']) {
+                        gate('Security Stack') {
+                            sh '''
+                                set -o pipefail
+                                test -f .env || { echo ".env missing: the Test stage creates it"; exit 2; }
+                                # Leftovers of an aborted run with the same project name
+                                docker compose -f compose.yaml -f tests/Stack/compose.stack.yaml down -v --remove-orphans >/dev/null 2>&1 || true
+                                tests/Stack/run-all.sh 2>&1 | tee stack.log
+                            '''
+                        }
+                    }
+                }
+            }
+            post {
+                always {
+                    script {
+                        def slot = (env.EXECUTOR_NUMBER ?: '0') as int
+                        withEnv(["COMPOSE_PROJECT_NAME=secstack-${slot}", "APP_PORT=${8100 + slot}",
+                                 "FORWARD_DB_PORT=${3400 + slot}"]) {
+                            sh '''
+                                COMPOSE="docker compose -f compose.yaml -f tests/Stack/compose.stack.yaml"
+                                $COMPOSE logs --no-color > stack-compose.log 2>&1 || true
+                                $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
+                                # The app container chowned storage/ and bootstrap/cache to www-data.
+                                # Give them back to Jenkins, or cleanWs cannot delete them.
+                                # (nginx:1.29-alpine is already on the build daemon: the stack uses it)
+                                docker run --rm -u 0 -v "$WORKSPACE:$WORKSPACE" nginx:1.29-alpine \
+                                    chown -R "$(id -u):$(id -g)" "$WORKSPACE/storage" "$WORKSPACE/bootstrap/cache" || true
+                            '''
+                        }
+                    }
+                    archiveArtifacts artifacts: 'stack.log, stack-compose.log, storage/logs/*.log',
+                                     allowEmptyArchive: true
+                }
+            }
+        }
+
         // ---------------------------------------------------------------- CD (master only)
 
-        // 4. PACKAGE: build the production images ONCE, tag them with the commit, push them.
+        // 5. PACKAGE: build the production images ONCE, tag them with the commit, push them.
         //    The tag is the version: Deploy and any later Rollback use exactly these images.
         stage('Package') {
             when {
                 branch 'master'
                 not { expression { isRollback() } }
+                not { expression { isSecurityRun() } }   // the nightly/manual security run never deploys
             }
             steps {
                 script {
@@ -183,12 +271,13 @@ pipeline {
             }
         }
 
-        // 5. DEPLOY: copy the deploy files to the server, then let deploy.sh do
+        // 6. DEPLOY: copy the deploy files to the server, then let deploy.sh do
         //    backup -> migrate -> switch -> health check (auto-rollback to the old image if unhealthy)
         stage('Deploy') {
             when {
                 branch 'master'
                 not { expression { isRollback() } }
+                not { expression { isSecurityRun() } }   // the nightly/manual security run never deploys
             }
             steps {
                 script {
